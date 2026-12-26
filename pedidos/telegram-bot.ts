@@ -58,6 +58,24 @@ function achaData(t, hoje) {
   return null;
 }
 
+// Todos os dias referidos: "terça e quarta", "dias 29 e 30", "de terça a quinta". Em resto fica o texto sem os dias
+function achaDias(txt, hoje) {
+  let t = nrm(txt).replace(/\bamanha\s+e\s+depois\b(?!\s+de)/g, 'amanha e depois de amanha')
+    .replace(new RegExp('\\b(\\d{1,2})((?:\\s*(?:,|e|a)\\s*\\d{1,2})+)\\s+de\\s+(' + MES.join('|') + ')\\b', 'g'), (_, a, b, m) => `${a} de ${m}${b.replace(/\d{1,2}/g, (x) => `${x} de ${m}`)}`)
+    .replace(/\bdias?\s+(\d{1,2})((?:\s*(?:,|e|a|ate)\s*\d{1,2})+)\b(?!\s*(?:[/-]|de\s))/g, (_, a, b) => `dia ${a}${b.replace(/\d{1,2}/g, (x) => `dia ${x}`)}`).replace(/\bdias\b/g, 'dia');
+  const l = []; let r; const lim = t;
+  while (l.length < 15 && (r = achaData(t, hoje))) { l.push(r); t = t.slice(0, r.i) + ' '.repeat(r.n) + t.slice(r.i + r.n); }
+  l.sort((a, b) => a.i - b.i); const dias = new Set();
+  l.forEach((d, i) => {
+    const a = l[i - 1];
+    if (a && /^[\s-]*(?:a|ate)\b/.test(lim.slice(a.i + a.n, d.i + d.n))) { // intervalo
+      let f = d.iso; if (f < a.iso) f = soma(f, 7); for (let x = a.iso, k = 0; x <= f && k < 14; x = soma(x, 1), k++) dias.add(x);
+    } else dias.add(d.iso);
+  });
+  return { dias: [...dias].sort(), resto: t.replace(/[^a-z0-9]+/g, ' ').trim() };
+}
+const PALDIAS = new Set('o os a as e de do da dos das com mais para total totais pedido pedidos encomenda encomendas junta juntar junto juntos soma somar dia dias tudo quanto qual'.split(' '));
+
 /* ── perceber a encomenda ── */
 const VAZIO = new Set('de da do das dos e a o as os com para x un uni unid unidade unidades cada mais quero queria pf por favor'.split(' '));
 const GEN = new Set(['biscoito', 'bolo']);
@@ -161,7 +179,7 @@ function perceber(texto, hoje, prods, clientes = [], { so = false, base = null, 
   R.notas = R.notas.join('; ') || null;
   return R;
 }
-const linhas = (items) => items.map((i) => `${i.q} × ${esc(i.p)}${i.f === 'Unidade' ? '' : ', ' + i.f}`).join('\n');
+const linhas = (items) => items.map((i) => `${i.q} × ${esc(i.p)}${i.f === 'Unidade' ? '' : ', ' + i.f}${i.dias ? ` (${i.dias})` : ''}`).join('\n');
 const resumo = (P) => `<b>${esc(P.cliente || 'Cliente?')}</b>\n${P.data ? diaLongo(P.data) : 'Dia?'}\n\n${linhas(P.items) || 'Sem produtos'}${P.notas ? `\n\nNotas: ${esc(P.notas)}` : ''}`;
 const AJUDA = `<b>Apontar</b>
 <code>Café Central, terça: 3 manteiga 1,5kg, 2 meia torta</code>
@@ -174,6 +192,7 @@ const AJUDA = `<b>Apontar</b>
 
 <b>Ver</b>
 <code>o que falta para terça?</code> dá o total a fazer
+<code>o que falta para terça e quarta?</code> soma os dois dias
 <code>pedidos de terça</code> dá a lista por cliente
 
 <b>Lista de produtos</b>
@@ -194,12 +213,17 @@ function totais(items) { // uma linha por formato e, se houver vários pesos, a 
     return linhas(l) + (ps.length > 1 ? `\n    ao todo ${nomePeso(ps.reduce((t, i) => t + gramas(i.f) * i.q, 0))} de ${esc(p)}` : '');
   }).join('\n');
 }
+const juntaE = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} e ${l.at(-1)}` : l[0]);
 async function falta(txt, hoje) {
-  const dia = achaData(nrm(txt), hoje)?.iso || await proximo(hoje, 'estado=eq.por_fazer');
-  if (!dia) return 'Não há pedidos por fazer de hoje em diante.';
-  const m = new Map(), ps = await db(`pedidos?select=items&estado=eq.por_fazer&data_entrega=eq.${dia}`);
-  for (const p of ps) for (const i of p.items) { const k = i.p + '|' + i.f; if (m.has(k)) m.get(k).q += +i.q; else m.set(k, { ...i, q: +i.q }); }
-  return ps.length ? `<b>Falta fazer para ${diaLongo(dia)}</b>\n${ps.length} ${ps.length === 1 ? 'pedido' : 'pedidos'}\n\n${totais([...m.values()])}` : `Não há nada por fazer para ${diaLongo(dia)}.`;
+  let { dias } = achaDias(txt, hoje);
+  if (!dias.length) { const d = await proximo(hoje, 'estado=eq.por_fazer'); if (!d) return 'Não há pedidos por fazer de hoje em diante.'; dias = [d]; }
+  const ps = await db(`pedidos?select=items,data_entrega&estado=eq.por_fazer&data_entrega=in.(${dias.join(',')})`), nomes = juntaE(dias.map(diaLongo));
+  if (!ps.length) return `Não há nada por fazer para ${nomes}.`;
+  const curto = (d) => (dias.length <= 7 && soma(dias[0], 7) > dias.at(-1) ? ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'][new Date(d + 'T12:00:00Z').getUTCDay()] : `${+d.slice(8)}/${+d.slice(5, 7)}`), m = new Map();
+  for (const p of ps) for (const i of p.items) { const k = i.p + '|' + i.f; if (!m.has(k)) m.set(k, { p: i.p, f: i.f, q: 0, d: {} }); const x = m.get(k); x.q += +i.q; x.d[p.data_entrega] = (x.d[p.data_entrega] || 0) + +i.q; }
+  const varios = dias.length > 1, conta = (n) => `${n} ${n === 1 ? 'pedido' : 'pedidos'}`;
+  if (varios) for (const x of m.values()) x.dias = dias.filter((d) => x.d[d]).map((d) => `${curto(d)} ${x.d[d]}`).join(', ');
+  return `<b>Falta fazer para ${nomes}</b>\n${varios ? dias.map((d) => `${curto(d)}: ${conta(ps.filter((p) => p.data_entrega === d).length)}`).join(', ') : conta(ps.length)}\n\n${totais([...m.values()])}`;
 }
 const deBD = (p) => ({ cliente: p.cliente, data: p.data_entrega, items: p.items, notas: p.notas });
 const umPedido = async (id) => (await db(`pedidos?id=eq.${id}`))[0];
@@ -331,6 +355,10 @@ async function tratar(u) {
       const [prods] = await listas(); return void await mudar(p, op, v ? v.resto : txt, { prods, hoje, so: true, diz, k: msg.message_id, chat });
     }
   }
+  if (!n.includes(':') && !/^\/?(?:pedidos|encomendas)\b/.test(n)) { // "total de terça e quarta", "junta terça com quarta"
+    const D = achaDias(n, hoje);
+    if (D.dias.length && /\b(?:total|totais|junt[a-z]*|som[a-z]*|pedido|encomenda)\b/.test(D.resto) && D.resto.split(' ').every((w) => PALDIAS.has(w))) return void await diz(await falta(n, hoje));
+  }
   if (!v && !n.includes(':') && (/^\/falta\b/.test(n) || /\bfalta(?:m)?\b.*(?:\?|\bfazer\b|\bpara\b)/.test(n))) return void await diz(await falta(txt, hoje));
   if (!n.includes(':') && /^\/?(?:(?:ver|lista|mostra|quais)\s+(?:sao\s+)?(?:d?[ao]s\s+|de\s+)?)?(?:pedidos|encomendas)\b/.test(n)) return void await lista(txt, hoje, diz);
 
@@ -392,8 +420,11 @@ async function mudar(p, op, texto, { P, prods, hoje, so, diz, k, chat }) {
   await diz(`O pedido fica assim:\n\n${resumo(N)}\n\nEstá certo?`, { reply_markup: simNao(k) });
 }
 async function lista(txt, hoje, diz) {
-  const dia = achaData(nrm(txt), hoje)?.iso || await proximo(hoje, 'estado=neq.entregue');
-  if (!dia) return diz('Não há pedidos por entregar de hoje em diante.');
+  let { dias } = achaDias(txt, hoje);
+  if (!dias.length) { const d = await proximo(hoje, 'estado=neq.entregue'); if (!d) return diz('Não há pedidos por entregar de hoje em diante.'); dias = [d]; }
+  for (const d of dias) await listaDia(d, diz);
+}
+async function listaDia(dia, diz) {
   const l = await db(daqui(`pedidos?estado=neq.entregue&data_entrega=eq.${dia}`));
   if (!l.length) return diz(`Não há pedidos por entregar para ${diaLongo(dia)}.`);
   const blocos = [`<b>Pedidos para ${diaLongo(dia)}</b>`];

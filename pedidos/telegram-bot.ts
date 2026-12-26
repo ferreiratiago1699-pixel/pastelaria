@@ -212,6 +212,28 @@ function aplica(items, op, novos) { // devolve {items, erro}
   return { items: l.filter((i) => i.q > 0) };
 }
 
+/* ── nomes de clientes parecidos ── */
+const TIPO = new Set('o a os as do da dos das de e cafe cafes restaurante pastelaria padaria mercearia bar snack hotel mini mercado minimercado supermercado tasca quiosque loja sr sra dona'.split(' '));
+function trocas(a, b) { // letras diferentes entre duas palavras
+  let l = [...Array(b.length + 1).keys()];
+  for (let i = 1; i <= a.length; i++) { const m = [i]; for (let j = 1; j <= b.length; j++) m[j] = Math.min(l[j] + 1, m[j - 1] + 1, l[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); l = m; }
+  return l[b.length];
+}
+function parecidos(nome, clientes) {
+  const pal = (x) => nrm(x).match(/[a-z0-9]+/g) || [], so = (l) => (l.some((w) => !TIPO.has(w)) ? l.filter((w) => !TIPO.has(w)) : l).join(''), a = pal(nome), ja = so(a), vistos = new Set(), R = [];
+  if (clientes.some((c) => nrm(c.cliente) === nrm(nome))) return [];
+  for (const c of clientes) {
+    const b = pal(c.cliente), k = so(b); if (vistos.has(nrm(c.cliente))) continue; vistos.add(nrm(c.cliente));
+    const [m, g] = a.length <= b.length ? [a, b] : [b, a], proprias = m.filter((w) => !TIPO.has(w));
+    const dentro = proprias.length > 0 && proprias.every((w) => g.some((x) => x === w || perto(x, w)));
+    const n = Math.min(ja.length, k.length), d = trocas(ja, k); // só o nome próprio, sem "Café", "Mercearia"...
+    if (dentro || (n >= 4 && d <= (n >= 6 ? 2 : 1))) R.push({ cliente: c.cliente, telefone: c.telefone || null, d });
+  }
+  return R.sort((x, y) => x.d - y.d).slice(0, 3);
+}
+const teclasNome = (sug, k) => ({ inline_keyboard: [...sug.map((c, i) => [{ text: `Sim, é ${c.cliente.slice(0, 40)}`, callback_data: `cli:${k}:${i}` }]), [{ text: 'Não, é um cliente novo', callback_data: `cli:${k}:n` }], [{ text: 'Cancelar', callback_data: `no:${k}` }]] });
+const perguntaNome = (nome, sug) => `Ainda não tenho nenhum cliente <b>${esc(nome)}</b>. Querias dizer ${sug.map((c) => `<b>${esc(c.cliente)}</b>`).join(' ou ')}?`;
+
 /* ── lista de produtos ── */
 const FMT = ['1,5 kg', '1 kg', '500 g', '300 g', 'Unidade'];
 const PROD = [[/^(?:produto\s+novo|novo\s+produto|(?:acrescent|adicion|cri|junt)[a-z]*\s+(?:(?:o|um)\s+)?(?:novo\s+)?produto(?:\s+novo)?)\b\s*:?\s*/, 'novo'], [/^(?:alter|mud|corrig)[a-z]*\s+(?:o\s+)?produto\b\s*:?\s*/, 'muda'], [/^(?:tir|retir|remov|apag|elimin)[a-z]*\s+(?:o\s+)?produto\b\s*:?\s*/, 'tira']];
@@ -294,31 +316,40 @@ async function tratar(u) {
   if (!n.includes(':') && /^\/?(?:(?:ver|lista|mostra|quais)\s+(?:sao\s+)?(?:d?[ao]s\s+|de\s+)?)?(?:pedidos|encomendas)\b/.test(n)) return void await lista(txt, hoje, diz);
 
   const [prods, clientes] = await listas();
-  if (v) {
-    let P = perceber(v.resto, hoje, prods, clientes, { zero: v.op === 'muda' });
-    if (!P.reagir && !P.data && !P.items.length && v.op !== 'del') return; // conversa normal que começa por um destes verbos
-    if (!P.cliente) { if (P.reagir || P.data) await diz('Falta o nome do cliente. Exemplo:\n<code>acrescenta Café Central, terça: 2 noz 500g</code>'); return; }
-    const l = await procura(P.cliente, P.data, hoje), quando = P.data ? ` para ${diaLongo(P.data)}` : '';
-    if (!l.length) {
-      if (v.op !== 'mais' || !P.data || P.faltas.length) { if (P.reagir || P.data || clientes.some((c) => nrm(c.cliente) === nrm(P.cliente))) await diz(`Não encontrei nenhum pedido de <b>${esc(P.cliente)}</b>${quando}.`); return; }
-      return void await novo(P, diz, chat, msg, `Não havia pedido de ${esc(P.cliente)}${quando}. Guardo como pedido novo?`);
-    }
-    if (l.length > 1) return void await diz(`Há ${l.length} pedidos que podem ser esse. Qual é?`, { reply_markup: { inline_keyboard: l.slice(0, 20).map((p) => [{ text: `${p.cliente}, ${diaLongo(p.data_entrega)}`, callback_data: `ver:${p.id}` }]) } });
-    if (v.op === 'del') return void await diz(`${resumo(deBD(l[0]))}\n\nApagar este pedido?`, { reply_markup: certeza(l[0].id) });
-    P = perceber(v.resto, hoje, comBase(prods, l[0].items), clientes, { zero: v.op === 'muda', base: l[0].items });
-    return void await mudar(l[0], v.op, null, { P, prods, hoje, diz, k: msg.message_id, chat });
-  }
+  if (v) return void await porVerbo(v, { hoje, prods, clientes, diz, chat, msg });
   const P = perceber(txt, hoje, prods, clientes);
   if (!P.reagir) { if (chat.type === 'private' || /^\/pedido\b/.test(txt)) await diz('Não percebi nenhuma encomenda.\n\n' + AJUDA); return; }
   if (P.faltas.length) return void await diz(`${resumo(P)}\n\n⚠️ <b>Ainda não guardei.</b> Falta:\n${P.faltas.map((x) => '• ' + esc(x)).join('\n')}\n\nCorrige e envia a encomenda completa outra vez.${NOVO(P.faltas)}`);
-  await novo(P, diz, chat, msg, 'Está certo?');
+  await novo(P, diz, chat, msg, parecidos(P.cliente, clientes), 'Está certo?');
 }
 const NOVO = (l) => (l.some((x) => x.startsWith('não percebi “')) ? '\n\nSe for um bolo novo, cria-o primeiro: <code>produto novo: Nome do bolo, unidade</code>' : '');
+// forca: nome já escolhido num botão ({cliente}) ou confirmado como novo ({})
+async function porVerbo(v, { hoje, prods, clientes, diz, chat, msg, forca }) {
+  let P = perceber(v.resto, hoje, prods, clientes, { zero: v.op === 'muda' });
+  if (!P.reagir && !P.data && !P.items.length && v.op !== 'del') return; // conversa normal que começa por um destes verbos
+  if (forca?.cliente) P.cliente = forca.cliente;
+  if (!P.cliente) { if (P.reagir || P.data) await diz('Falta o nome do cliente. Exemplo:\n<code>acrescenta Café Central, terça: 2 noz 500g</code>'); return; }
+  const l = await procura(P.cliente, P.data, hoje), quando = P.data ? ` para ${diaLongo(P.data)}` : '';
+  if (!l.length) {
+    const sug = !forca && (P.reagir || P.data) ? parecidos(P.cliente, clientes) : [];
+    if (sug.length) {
+      await poeCfg(`tg:${chat.id}:${msg.message_id}`, { refaz: v, hoje, sug, cliente: P.cliente });
+      return void await diz(perguntaNome(P.cliente, sug), { reply_markup: teclasNome(sug, msg.message_id) });
+    }
+    if (v.op !== 'mais' || !P.data || P.faltas.length) { if (P.reagir || P.data || clientes.some((c) => nrm(c.cliente) === nrm(P.cliente))) await diz(`Não encontrei nenhum pedido de <b>${esc(P.cliente)}</b>${quando}.`); return; }
+    return void await novo(P, diz, chat, msg, [],`Não havia pedido de ${esc(P.cliente)}${quando}. Guardo como pedido novo?`);
+  }
+  if (l.length > 1) return void await diz(`Há ${l.length} pedidos que podem ser esse. Qual é?`, { reply_markup: { inline_keyboard: l.slice(0, 20).map((p) => [{ text: `${p.cliente}, ${diaLongo(p.data_entrega)}`, callback_data: `ver:${p.id}` }]) } });
+  if (v.op === 'del') return void await diz(`${resumo(deBD(l[0]))}\n\nApagar este pedido?`, { reply_markup: certeza(l[0].id) });
+  P = perceber(v.resto, hoje, comBase(prods, l[0].items), clientes, { zero: v.op === 'muda', base: l[0].items });
+  return void await mudar(l[0], v.op, null, { P, prods, hoje, diz, k: msg.message_id, chat });
+}
 const simNao = (k) => ({ inline_keyboard: [[{ text: 'Confirmar', callback_data: `ok:${k}` }, { text: 'Cancelar', callback_data: `no:${k}` }]] });
 const limpa = (items) => items.map(({ p, f, q }) => ({ p, f, q }));
-async function novo(P, diz, chat, msg, pergunta) {
+async function novo(P, diz, chat, msg, sug, pergunta) {
   P.items = limpa(P.items);
-  await poeCfg(`tg:${chat.id}:${msg.message_id}`, { id: crypto.randomUUID(), cliente: P.cliente, telefone: P.telefone, data: P.data, items: P.items, notas: P.notas });
+  await poeCfg(`tg:${chat.id}:${msg.message_id}`, { id: crypto.randomUUID(), cliente: P.cliente, telefone: P.telefone, data: P.data, items: P.items, notas: P.notas, ...(sug.length ? { sug } : {}) });
+  if (sug.length) return void await diz(`${resumo(P)}\n\n${perguntaNome(P.cliente, sug)}\nQuando responderes, guardo o pedido.`, { reply_markup: teclasNome(sug, msg.message_id) });
   await diz(`${resumo(P)}\n\n${pergunta}`, { reply_markup: simNao(msg.message_id) });
 }
 async function mudar(p, op, texto, { P, prods, hoje, so, diz, k, chat }) {
@@ -343,12 +374,22 @@ async function lista(txt, hoje, diz) {
   for (const [i, b] of blocos.entries()) await diz(i === blocos.length - 1 ? b + '\n\nPara mudar um pedido, carrega no cliente.' : b, i === blocos.length - 1 ? { reply_markup: { inline_keyboard: filas } } : {});
 }
 async function botao(cb, chat) {
-  const [ac, k] = (cb.data || '').split(':'), quem = esc(cb.from.first_name || '');
+  const [ac, k, x] = (cb.data || '').split(':'), quem = esc(cb.from.first_name || '');
   const avisa = (text) => tg('answerCallbackQuery', { callback_query_id: cb.id, ...(text ? { text } : {}) });
   const edita = (text, reply_markup) => tg('editMessageText', { chat_id: chat.id, message_id: cb.message.message_id, parse_mode: 'HTML', text, ...(reply_markup ? { reply_markup } : {}) });
-  if (ac === 'ok' || ac === 'no') {
+  if (ac === 'ok' || ac === 'no' || ac === 'cli') {
     const chave = `tg:${chat.id}:${k}`, P = await cfg(chave);
     if (!P) return void await avisa('Este pedido já foi tratado.');
+    if (ac === 'cli') {
+      const c = P.sug?.[Number(x)]; if (x !== 'n' && !c) return void await avisa();
+      if (c) { P.cliente = c.cliente; P.telefone ||= c.telefone; }
+      if (P.refaz) {
+        await tiraCfg(chave); await avisa(); await edita(c ? `É <b>${esc(c.cliente)}</b>.` : `<b>${esc(P.cliente)}</b> é um cliente novo.`);
+        const [prods, clientes] = await Promise.all([cfg('produtos').then((y) => y || PADRAO), db('pedidos?select=cliente,telefone&order=created_at.desc&limit=500')]);
+        const diz = (text, y = {}) => tg('sendMessage', { chat_id: chat.id, text, parse_mode: 'HTML', ...y });
+        return void await porVerbo(P.refaz, { hoje: P.hoje, prods, clientes, diz, chat, msg: { message_id: k }, forca: c ? { cliente: c.cliente } : {} });
+      }
+    }
     if (P.produto) {
       await tiraCfg(chave);
       if (ac === 'no') { await avisa('Cancelado'); return void await edita(`Cancelado por ${quem}. A lista de produtos ficou como estava.`); }
@@ -358,7 +399,7 @@ async function botao(cb, chat) {
       await poeCfg('produtos', nova); await avisa('Lista guardada');
       return void await edita(`✅ ${{ novo: 'Criado', muda: 'Alterado', tira: 'Tirado da lista' }[P.produto]} por ${quem}\n\n${linhaP(N)}`);
     }
-    if (ac === 'no') { await tiraCfg(chave); await avisa('Cancelado'); return void await edita(P.muda ? `Alteração cancelada por ${quem}. O pedido de ${esc(P.cliente)} ficou como estava.` : `Cancelado por ${quem}: ${esc(P.cliente)}, ${diaLongo(P.data)}`); }
+    if (ac === 'no') { await tiraCfg(chave); await avisa('Cancelado'); return void await edita(P.refaz ? `Cancelado por ${quem}. Não mudei nada.` : P.muda ? `Alteração cancelada por ${quem}. O pedido de ${esc(P.cliente)} ficou como estava.` : `Cancelado por ${quem}: ${esc(P.cliente)}, ${diaLongo(P.data)}`); }
     if (P.muda) {
       const r = await db(`pedidos?id=eq.${P.id}&updated_at=eq.${encodeURIComponent(P.muda)}`, { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ data_entrega: P.data, items: P.items, notas: P.notas, estado: 'por_fazer' }) });
       await tiraCfg(chave);

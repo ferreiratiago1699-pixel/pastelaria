@@ -1,0 +1,16 @@
+{
+ "name": "Pedidos P&B",
+ "short_name": "Pedidos",
+ "start_url": "./",
+ "scope": "./",
+ "display": "standalone",
+ "background_color": "#f4f3f0",
+ "theme_color": "#161616",
+ "icons": [
+  {
+   "src": "icon.png",
+   "sizes": "300x300",
+   "type": "image/png"
+  }
+ ]
+}

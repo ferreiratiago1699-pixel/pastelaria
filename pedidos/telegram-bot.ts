@@ -365,9 +365,19 @@ async function porVerbo(v, { hoje, prods, clientes, diz, chat, msg, forca }) {
 }
 const simNao = (k) => ({ inline_keyboard: [[{ text: 'Confirmar', callback_data: `ok:${k}` }, { text: 'Cancelar', callback_data: `no:${k}` }]] });
 const limpa = (items) => items.map(({ p, f, q }) => ({ p, f, q }));
+// Pedidos por entregar do mesmo cliente para o mesmo dia
+const repetidos = async (P) => (await db(daqui(`pedidos?estado=neq.entregue&data_entrega=eq.${P.data}`))).filter((p) => nrm(p.cliente) === nrm(P.cliente));
+const chaveItems = (l) => l.map((i) => `${i.p}|${i.f}|${+i.q}`).sort().join();
+function avisoRep(P, l, k) {
+  const igual = l.some((p) => chaveItems(p.items) === chaveItems(P.items));
+  return [`⚠️ <b>${esc(P.cliente)}</b> já tem ${l.length > 1 ? `${l.length} pedidos` : 'um pedido'} para ${diaLongo(P.data)}:\n${l.map((p) => linhas(p.items)).join('\n\n')}\n\n<b>Agora escreveste:</b>\n${linhas(P.items)}${P.notas ? `\nNotas: ${esc(P.notas)}` : ''}\n\n${igual ? 'É igual ao que já está apontado. Se for a mesma encomenda, cancela.' : 'Se for a mesma encomenda, cancela. Se for para somar, junta.'}`,
+    { inline_keyboard: [[{ text: 'Juntar ao que já existe', callback_data: `jun:${k}` }], [{ text: 'Guardar à parte', callback_data: `ok:${k}` }], [{ text: 'Cancelar', callback_data: `no:${k}` }]] }];
+}
 async function novo(P, diz, chat, msg, sug, pergunta) {
   P.items = limpa(P.items);
-  await poeCfg(`tg:${chat.id}:${msg.message_id}`, { id: crypto.randomUUID(), cliente: P.cliente, telefone: P.telefone, data: P.data, items: P.items, notas: P.notas, ...(sug.length ? { sug } : {}) });
+  const rep = sug.length ? [] : await repetidos(P);
+  await poeCfg(`tg:${chat.id}:${msg.message_id}`, { id: crypto.randomUUID(), cliente: P.cliente, telefone: P.telefone, data: P.data, items: P.items, notas: P.notas, ...(sug.length ? { sug } : {}), ...(rep.length ? { visto: rep.map((p) => p.id) } : {}) });
+  if (rep.length) { const [texto, reply_markup] = avisoRep(P, rep, msg.message_id); return void await diz(texto, { reply_markup }); }
   if (sug.length) return void await diz(`${resumo(P)}\n\n${perguntaNome(P.cliente, sug)}\nQuando responderes, guardo o pedido.`, { reply_markup: teclasNome(sug, msg.message_id) });
   await diz(`${resumo(P)}\n\n${pergunta}`, { reply_markup: simNao(msg.message_id) });
 }
@@ -396,7 +406,7 @@ async function botao(cb, chat) {
   const [ac, k, x] = (cb.data || '').split(':'), quem = esc(cb.from.first_name || '');
   const avisa = (text) => tg('answerCallbackQuery', { callback_query_id: cb.id, ...(text ? { text } : {}) });
   const edita = (text, reply_markup) => tg('editMessageText', { chat_id: chat.id, message_id: cb.message.message_id, parse_mode: 'HTML', text, ...(reply_markup ? { reply_markup } : {}) });
-  if (ac === 'ok' || ac === 'no' || ac === 'cli') {
+  if (['ok', 'no', 'cli', 'jun'].includes(ac)) {
     const chave = `tg:${chat.id}:${k}`, P = await cfg(chave);
     if (!P) return void await avisa('Este pedido já foi tratado.');
     if (ac === 'cli') {
@@ -419,6 +429,22 @@ async function botao(cb, chat) {
       return void await edita(`✅ ${{ novo: 'Criado', muda: 'Alterado', tira: 'Tirado da lista' }[P.produto]} por ${quem}\n\n${linhaP(N)}`);
     }
     if (ac === 'no') { await tiraCfg(chave); await avisa('Cancelado'); return void await edita(P.refaz ? `Cancelado por ${quem}. Não mudei nada.` : P.muda ? `Alteração cancelada por ${quem}. O pedido de ${esc(P.cliente)} ficou como estava.` : `Cancelado por ${quem}: ${esc(P.cliente)}, ${diaLongo(P.data)}`); }
+    if (ac === 'jun') {
+      const [p] = (await repetidos(P)).sort((a, b) => (P.visto || []).includes(b.id) - (P.visto || []).includes(a.id));
+      if (p) {
+        const N = { cliente: p.cliente, data: P.data, items: aplica(p.items, 'mais', P.items).items, notas: [p.notas, P.notas].filter(Boolean).join('; ') || null };
+        const r = await db(`pedidos?id=eq.${p.id}&updated_at=eq.${encodeURIComponent(p.updated_at)}`, { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ items: N.items, notas: N.notas, estado: 'por_fazer' }) });
+        if (!r.length) return void await avisa('O pedido mudou agora mesmo. Carrega outra vez.');
+        await tiraCfg(chave); await avisa('Pedido guardado');
+        return void await edita(`✅ Juntado por ${quem}\n\n${resumo(N)}`, botoes(p.id));
+      } // o outro pedido já não existe: guarda este como novo
+    } else if (!P.muda) { // alguém pode ter guardado o mesmo pedido entretanto
+      const rep = (await repetidos(P)).filter((p) => p.id !== P.id && !(P.visto || []).includes(p.id));
+      if (rep.length) {
+        const { sug, ...Q } = P, [texto, tecl] = avisoRep(P, rep, k); await poeCfg(chave, { ...Q, visto: [...(P.visto || []), ...rep.map((p) => p.id)] });
+        await avisa(); return void await edita(texto, tecl);
+      }
+    }
     if (P.muda) {
       const r = await db(`pedidos?id=eq.${P.id}&updated_at=eq.${encodeURIComponent(P.muda)}`, { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ data_entrega: P.data, items: P.items, notas: P.notas, estado: 'por_fazer' }) });
       await tiraCfg(chave);

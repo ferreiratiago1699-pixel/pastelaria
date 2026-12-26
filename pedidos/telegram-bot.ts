@@ -78,7 +78,14 @@ function achaProduto(ws, prods) {
   }
   return l;
 }
-const PESO = [[/\b(?:1[.,]5(?:0+)?\s*(?:kg|kilos?|quilos?|k)|1500\s*g(?:r|rs|ramas?)?|(?:um\s+)?(?:quilo|kilo) e meio)\b/g, '1,5 kg'], [/\b(?:0?[.,]5\s*(?:kg|k)|500\s*g(?:r|rs|ramas?)?|meio\s+(?:quilo|kilo|kg))\b/g, '500 g'], [/\b(?:0?[.,]3\s*(?:kg|k)|300\s*g(?:r|rs|ramas?)?)\b/g, '300 g'], [/\b1\s*(?:kg|kilo|quilo|k)\b/g, '1 kg']];
+const KG = 'Ao quilo'; // produto vendido ao peso: cada encomenda diz o peso
+const nomePeso = (g) => (g < 1000 ? `${g} g` : `${String(Math.round(g) / 1000).replace('.', ',')} kg`);
+const gramas = (f) => { const m = /^(\d+(?:,\d+)?) (kg|g)$/.exec(f); return m ? Math.round(+m[1].replace(',', '.') * (m[2] === 'kg' ? 1000 : 1)) : 0; };
+const PESO = /(?<![\d.,])(\d*[.,]?\d+)\s*(kg|kilos?|quilos?|k|g|grs?|gramas?)\b/g;
+const lePeso = (m) => { const g = Math.round(+m[1].replace(',', '.') * (m[2][0] === 'g' ? 1 : 1000)); return g > 0 && g <= 100000 ? nomePeso(g) : null; };
+const MEIOS = [[/\b(\d+|um|dois|duas|tres|quatro|cinco|seis|sete|oito|nove|dez)\s*(?:quilos?|kilos?|kg)\s+e\s+meio\b/g, (m) => `${(+m[1] || NUM[m[1]]) + 0.5} kg`], [/\b(?:quilo|kilo)\s+e\s+meio\b/g, () => '1.5 kg'], [/\bmeio\s+(?:quilo|kilo|kg)\b/g, () => '0.5 kg']];
+const vende = (p, f) => p.f.includes(f) || (p.f.includes(KG) && gramas(f) > 0);
+const ordemF = (a, b) => (gramas(b) || (b === KG ? -1 : 0)) - (gramas(a) || (a === KG ? -1 : 0));
 const NUM = { um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9, dez: 10 };
 
 // so: a mensagem só traz produtos (resposta a um botão); base: produtos do pedido a mudar; zero: aceita quantidade 0
@@ -109,9 +116,11 @@ function perceber(texto, hoje, prods, clientes = [], { so = false, base = null, 
   const c = clientes.find((x) => nrm(x.cliente) === nrm(R.cliente)); if (c) { R.cliente = c.cliente; R.telefone ||= c.telefone || null; }
   let bo = o.slice(ini), b = t.slice(ini);
   const troca = (re, f) => { let x = '', y = '', p = 0; for (const m of b.matchAll(re)) { const v = f(m); x += b.slice(p, m.index) + v; y += bo.slice(p, m.index) + v; p = m.index + m[0].length; } b = x + b.slice(p); bo = y + bo.slice(p); };
-  PESO.forEach(([re], i) => troca(re, () => ` §${'abcd'[i]} `));
+  const W = ['1,5 kg'], marca = (f) => { let i = W.indexOf(f); if (i < 0) i = W.push(f) - 1; return ` §${String.fromCharCode(97 + Math.min(i, 25))} `; }, daMarca = (c) => W[c.charCodeAt(0) - 97];
+  for (const [re, f] of MEIOS) troca(re, f);
   troca(/\bmeia\s+duzia\b/g, () => '6'); troca(/\b(?:(\d+|uma|duas|tres)\s+)?duzias?\b/g, (m) => String(12 * (+m[1] || NUM[m[1]] || 1)));
   troca(new RegExp('\\b(?:' + Object.keys(NUM).join('|') + ')\\b', 'g'), (m) => String(NUM[m[0]]));
+  troca(PESO, (m) => { const f = lePeso(m); return f ? marca(f) : m[0]; });
   troca(/\b(?:caixas?|cxs?)\b/g, () => ' §a ');
   // Partir em linhas de produto
   const partes = []; let pos = 0;
@@ -121,29 +130,30 @@ function perceber(texto, hoje, prods, clientes = [], { so = false, base = null, 
   for (const [s, so] of partes) {
     const qs = [...s.matchAll(/(?<![\d.,§])\d+(?![\d.,]*\d)/g)].map((m) => m.index);
     if (qs.length < 2) { segs.push([s, so]); continue; }
-    const frente = !/[a-z]/.test(s.slice(0, qs[0]).replace(/§[a-d]/g, ''));
+    const frente = !/[a-z]/.test(s.slice(0, qs[0]).replace(/§[a-z]/g, ''));
     const cs = frente ? qs.slice(1) : qs.slice(0, -1).map((i) => i + /^\d+/.exec(s.slice(i))[0].length); let p = 0;
     for (const i of [...cs, s.length]) { segs.push([s.slice(p, i), s.slice(p, i).trim()]); p = i; }
   }
   let ult = null;
   for (const [s, so] of segs) {
-    const marcas = [...new Set((s.match(/§[a-d]/g) || []))].map((x) => PESO['abcd'.indexOf(x[1])][1]);
-    const limpo = s.replace(/§[a-d]/g, ' '), qm = /\d+(?:[.,]\d+)?/.exec(limpo), ws = palavras(limpo.replace(/\b\d+\s*(?:kg|kilos?|quilos?|gr?)\b/g, ' '));
+    const marcas = [...new Set((s.match(/§[a-z]/g) || []))].map((x) => daMarca(x[1]));
+    const limpo = s.replace(/§[a-z]/g, ' '), qm = /\d+(?:[.,]\d+)?/.exec(limpo), ws = palavras(limpo.replace(/\b\d+\s*(?:kg|kilos?|quilos?|gr?)\b/g, ' '));
     let l = achaProduto(ws, prods);
-    if (l.length > 1 && marcas.length) { const x = l.filter((y) => marcas.every((k) => y.p.f.includes(k))); if (x.length) l = x; }
+    if (l.length > 1 && marcas.length) { const x = l.filter((y) => marcas.every((k) => vende(y.p, k))); if (x.length) l = x; }
     if (!qm && !marcas.length) l = l.filter((x) => [...x.us].some((u) => palavras(nrm(x.p.nome)).includes(u))); // sem quantidade, só nomes exatos
     let p = null, us = new Set();
-    const ver = so.replace(/§([a-d])/g, (_, k) => PESO['abcd'.indexOf(k)][1]).replace(/\s+/g, ' ');
+    const ver = so.replace(/§([a-z])/g, (_, k) => daMarca(k)).replace(/\s+/g, ' ');
     if (l.length > 1) { R.reagir ||= !!(qm || marcas.length); R.faltas.push(`“${ver}” pode ser ${l.map((x) => x.p.nome).join(' ou ')}`); continue; }
     if (l.length) { p = l[0].p; us = l[0].us; } else if (!ws.length && ult && marcas.length) p = ult;
     if (!p) { if (qm || marcas.length) R.faltas.push(`não percebi “${ver}”`); else if (ws.length) R.notas.push(ver); continue; }
     ult = p; if (qm || marcas.length) R.reagir = true;
     const q = qm ? Number(qm[0].replace(',', '.')) : 1;
     if (!Number.isInteger(q) || q < (zero ? 0 : 1) || q > 9999 || /\d\s*(?:kg|kilo|quilo|gr?\b)/.test(limpo)) { R.faltas.push(`não percebi a quantidade em “${ver}”`); continue; }
-    const f = marcas.length === 1 && p.f.includes(marcas[0]) ? marcas[0] : marcas.length ? null : p.f.length === 1 ? p.f[0] : base?.filter((x) => x.p === p.nome).length === 1 ? base.find((x) => x.p === p.nome).f : null;
-    if (!f) { R.faltas.push(marcas.length ? `${p.nome} não existe em ${marcas.join(' e ')} (há em ${p.f.join(', ')})` : `o peso de ${p.nome} (${p.f.join(', ')})`); continue; }
+    const fixos = p.f.filter((x) => x !== KG), aoKg = p.f.includes(KG);
+    const f = marcas.length === 1 && vende(p, marcas[0]) ? marcas[0] : marcas.length ? null : fixos.length === 1 && (!aoKg || fixos[0] === 'Unidade') ? fixos[0] : base?.filter((x) => x.p === p.nome).length === 1 ? base.find((x) => x.p === p.nome).f : null;
+    if (!f) { R.faltas.push(marcas.length ? `${p.nome} não existe em ${marcas.join(' e ')} (há em ${p.f.join(', ')})` : aoKg ? `o peso de ${p.nome} (por exemplo: ${q} ${p.nome.toLowerCase()} 500g)` : `o peso de ${p.nome} (${p.f.join(', ')})`); continue; }
     const resto = ws.filter((w) => !us.has(w) && !GEN.has(w) && w !== 'saco'); if (resto.length) R.notas.push(ver);
-    const ja = R.items.find((x) => x.p === p.nome && x.f === f); if (ja) ja.q += q; else R.items.push({ p: p.nome, f, q, ...(qm ? {} : { semQ: true }) });
+    const ja = R.items.find((x) => x.p === p.nome && x.f === f); if (ja) ja.q += q; else R.items.push({ p: p.nome, f, q, ...(qm ? {} : { semQ: true }), ...(aoKg && f !== 'Unidade' ? { kg: true } : {}) });
   }
   if (!R.cliente && !so) R.faltas.unshift('o nome do cliente');
   if (!R.data && !so) R.faltas.unshift('o dia');
@@ -169,6 +179,7 @@ const AJUDA = `<b>Apontar</b>
 <b>Lista de produtos</b>
 <code>produtos</code>
 <code>produto novo: Cookie de Aveia, unidade</code>
+<code>produto novo: Pão de Ló, ao quilo</code>
 <code>muda produto Palitos: 500g, 300g</code>
 <code>tira produto Bolema</code>
 
@@ -177,12 +188,18 @@ O dia é sempre o da entrega. Só guardo depois de carregares em Confirmar.`;
 /* ── consultas ── */
 const daqui = (ds) => `${ds}&order=data_entrega,created_at`;
 const proximo = async (hoje, filtro) => (await db(`pedidos?select=data_entrega&${filtro}&data_entrega=gte.${hoje}&order=data_entrega&limit=1`))[0]?.data_entrega;
+function totais(items) { // uma linha por formato e, se houver vários pesos, a soma em quilos
+  return [...new Set(items.map((i) => i.p))].sort((a, b) => a.localeCompare(b)).map((p) => {
+    const l = items.filter((i) => i.p === p).sort((a, b) => ordemF(a.f, b.f)), ps = l.filter((i) => gramas(i.f));
+    return linhas(l) + (ps.length > 1 ? `\n    ao todo ${nomePeso(ps.reduce((t, i) => t + gramas(i.f) * i.q, 0))} de ${esc(p)}` : '');
+  }).join('\n');
+}
 async function falta(txt, hoje) {
   const dia = achaData(nrm(txt), hoje)?.iso || await proximo(hoje, 'estado=eq.por_fazer');
   if (!dia) return 'Não há pedidos por fazer de hoje em diante.';
   const m = new Map(), ps = await db(`pedidos?select=items&estado=eq.por_fazer&data_entrega=eq.${dia}`);
   for (const p of ps) for (const i of p.items) { const k = i.p + '|' + i.f; if (m.has(k)) m.get(k).q += +i.q; else m.set(k, { ...i, q: +i.q }); }
-  return ps.length ? `<b>Falta fazer para ${diaLongo(dia)}</b>\n${ps.length} ${ps.length === 1 ? 'pedido' : 'pedidos'}\n\n${linhas([...m.values()].sort((a, b) => a.p.localeCompare(b.p)))}` : `Não há nada por fazer para ${diaLongo(dia)}.`;
+  return ps.length ? `<b>Falta fazer para ${diaLongo(dia)}</b>\n${ps.length} ${ps.length === 1 ? 'pedido' : 'pedidos'}\n\n${totais([...m.values()])}` : `Não há nada por fazer para ${diaLongo(dia)}.`;
 }
 const deBD = (p) => ({ cliente: p.cliente, data: p.data_entrega, items: p.items, notas: p.notas });
 const umPedido = async (id) => (await db(`pedidos?id=eq.${id}`))[0];
@@ -203,9 +220,11 @@ function verbo(txt) {
 }
 function aplica(items, op, novos) { // devolve {items, erro}
   const l = items.map((i) => ({ ...i, q: +i.q }));
-  for (const { p, f, q, semQ } of novos) {
+  for (const { p, f, q, semQ, kg } of novos) {
     const x = l.find((i) => i.p === p && i.f === f), nome = p + (f === 'Unidade' ? '' : ' ' + f);
     if (op === 'mais') { if (x) x.q += q; else l.push({ p, f, q }); }
+    else if (op === 'muda' && kg && !x && q > 0 && l.filter((i) => i.p === p && gramas(i.f)).length === 1) { const y = l.find((i) => i.p === p && gramas(i.f)); y.f = f; if (!semQ) y.q = q; }
+    else if (op === 'muda' && kg && semQ) { if (!x) l.push({ p, f, q }); }
     else if (op === 'muda') { if (semQ) return { erro: `falta a quantidade de ${nome}` }; if (x) x.q = q; else l.push({ p, f, q }); }
     else { if (!x) return { erro: `este pedido não tem ${nome}` }; if (!semQ && q > x.q) return { erro: `este pedido só tem ${x.q} de ${nome}` }; x.q = semQ ? 0 : x.q - q; }
   }
@@ -235,9 +254,8 @@ const teclasNome = (sug, k) => ({ inline_keyboard: [...sug.map((c, i) => [{ text
 const perguntaNome = (nome, sug) => `Ainda não tenho nenhum cliente <b>${esc(nome)}</b>. Querias dizer ${sug.map((c) => `<b>${esc(c.cliente)}</b>`).join(' ou ')}?`;
 
 /* ── lista de produtos ── */
-const FMT = ['1,5 kg', '1 kg', '500 g', '300 g', 'Unidade'];
 const PROD = [[/^(?:produto\s+novo|novo\s+produto|(?:acrescent|adicion|cri|junt)[a-z]*\s+(?:(?:o|um)\s+)?(?:novo\s+)?produto(?:\s+novo)?)\b\s*:?\s*/, 'novo'], [/^(?:alter|mud|corrig)[a-z]*\s+(?:o\s+)?produto\b\s*:?\s*/, 'muda'], [/^(?:tir|retir|remov|apag|elimin)[a-z]*\s+(?:o\s+)?produto\b\s*:?\s*/, 'tira']];
-const linhaP = (p) => `<b>${esc(p.nome)}</b>: ${p.f.map((x) => (x === 'Unidade' ? 'à unidade' : x)).join(', ')}`;
+const linhaP = (p) => `<b>${esc(p.nome)}</b>: ${p.f.map((x) => (x === 'Unidade' ? 'à unidade' : x === KG ? 'ao quilo (qualquer peso)' : x)).join(', ')}`;
 const mesmo = (a, b) => nrm(a) === nrm(b) || [...new Set(palavras(nrm(a)))].sort().join() === [...new Set(palavras(nrm(b)))].sort().join();
 function ordemProduto(txt) {
   const o = txt.normalize('NFC').trim(), t = nrm(o);
@@ -246,15 +264,16 @@ function ordemProduto(txt) {
 }
 function lerProduto(resto) { // "Cookie de Aveia: 500g, unidade" → {nome, f, sobra}
   let t = nrm(resto), ini = resto.length; const f = new Set();
-  const tira = (re, nome) => { t = t.replace(re, (m, ...a) => { ini = Math.min(ini, a.at(-2)); f.add(nome); return ' '.repeat(m.length); }); };
-  for (const [re, nome] of PESO) tira(re, nome);
+  const tira = (re, nome) => { t = t.replace(re, (...a) => { const n = typeof nome === 'string' ? nome : nome(a); if (!n) return a[0]; ini = Math.min(ini, a.at(-2)); f.add(n); return ' '.repeat(a[0].length); }); };
+  tira(/\b(?:(?:vendid[oa]|vende-se)\s+)?(?:ao|a|por)\s+(?:quilo|kilo|kg|peso)\b/g, KG);
+  tira(/\b(?:quilo|kilo)\s+e\s+meio\b/g, '1,5 kg'); tira(/\bmeio\s+(?:quilo|kilo|kg)\b/g, '500 g'); tira(PESO, lePeso);
   tira(/\b(?:(?:a|as|por)\s+)?(?:unidades?|unid|uni|un)\b/g, 'Unidade');
   const dp = t.indexOf(':'); if (dp >= 0) ini = Math.min(ini, dp);
   const num = /[,;]?\s*\d/.exec(t); if (num) ini = Math.min(ini, num.index);
-  return { nome: resto.slice(0, ini).replace(/\s+/g, ' ').replace(/^[\s,.;:–-]+|[\s,.;:–-]+$/g, '').replace(/\s+(?:em|de|a|por)$/i, ''), f: FMT.filter((x) => f.has(x)), sobra: t.slice(ini).replace(/\b(?:e|em|de|por|so|formatos?|kg|caixas?|sacos?)\b/g, ' ').replace(/[\s,.;:–-]+/g, ' ').trim() };
+  return { nome: resto.slice(0, ini).replace(/\s+/g, ' ').replace(/^[\s,.;:–-]+|[\s,.;:–-]+$/g, '').replace(/\s+(?:em|de|a|por)$/i, ''), f: [...f].sort(ordemF), sobra: t.slice(ini).replace(/\b(?:e|em|de|por|so|formatos?|kg|caixas?|sacos?)\b/g, ' ').replace(/[\s,.;:–-]+/g, ' ').trim() };
 }
 async function produtos({ op, resto }, prods, diz, chat, msg) {
-  const { nome, f, sobra } = lerProduto(resto), quais = 'Os formatos possíveis são 1,5 kg, 1 kg, 500 g, 300 g e unidade.';
+  const { nome, f, sobra } = lerProduto(resto), quais = 'Podes usar pesos (500g, 1,5kg), <code>unidade</code> ou <code>ao quilo</code>.';
   if (!nome) return diz(`Falta o nome do produto. Exemplo:\n<code>${op === 'novo' ? 'produto novo: Cookie de Aveia, unidade' : op === 'muda' ? 'muda produto Palitos: 500g, 300g' : 'tira produto Bolema'}</code>`);
   if (op !== 'tira' && sobra) return diz(`⚠️ Não mudei a lista. Não percebi “${esc(sobra)}”.\n${quais}`);
   if (op !== 'tira' && !f.length) return diz(`Falta dizer como se vende <b>${esc(nome)}</b>.\n${quais}\n\nExemplo: <code>${op === 'novo' ? 'produto novo' : 'muda produto'} ${esc(nome)}: ${op === 'novo' ? 'unidade' : '500g, 300g'}</code>`);

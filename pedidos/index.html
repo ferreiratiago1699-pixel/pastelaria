@@ -60,7 +60,7 @@ ul{list-style:none;margin:8px 0;padding:0}li{display:flex;gap:10px;padding:3px 0
 <script>
 'use strict';
 const URL_SB='https://ndrbsimikcjhqnhfzuza.supabase.co',KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5kcmJzaW1pa2NqaHFuaGZ6dXphIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODcxNTU1ODIsImV4cCI6MjEwMjczMTU4Mn0.GhrEuWv8B5tMi8OjDJqqFlIyDCJ8Ne0QOX5JwXSSj-o',SK='pastelaria:admin-session';
-const PESOS={'1,5 kg':1.5,'1 kg':1,'500 g':.5,'300 g':.3,'Unidade':0},FMT=Object.keys(PESOS),P3=['1,5 kg','500 g','300 g'];
+const PESOS={'1,5 kg':1.5,'1 kg':1,'500 g':.5,'300 g':.3,'Unidade':0},FMT=[...Object.keys(PESOS),'Ao quilo'],kgDe=f=>{const m=/^(\d+(?:,\d+)?) (kg|g)$/.exec(f);return m?m[1].replace(',','.')/(m[2]==='g'?1000:1):0},ordF=(a,b)=>(kgDe(b)||(b==='Ao quilo'?-1:0))-(kgDe(a)||(a==='Ao quilo'?-1:0)),P3=['1,5 kg','500 g','300 g'];
 const PADRAO=[['Biscoitos de Manteiga',P3],['Biscoitos de Azeite',P3],['Biscoitos de Noz',P3],['Biscoitos de Mel',P3],['Biscoitos de Limão',P3],['Biscoitos de Areia',P3],['Bolo de Coco',P3],['Mimos de Canela',P3],['Bolema',P3],['Palitos',P3],['Bolo Rei',['1 kg']],['Rolos de Canela',['Unidade']],['Meia Torta',['Unidade']],['Bolo Finto Grande',['Unidade']],['Bolo Finto Esse',['Unidade']]].map(([nome,f])=>({nome,f:[...f]}));
 const EST={por_fazer:'Por fazer',pronto:'Pronto',entregue:'Entregue'};
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
@@ -132,13 +132,13 @@ function vProd(){
   ped.filter(p=>p.data_entrega===dia).forEach(p=>p.items.forEach(i=>{if(!m.has(i.p))m.set(i.p,new Map());const f=m.get(i.p);if(!f.has(i.f))f.set(i.f,{t:0,falta:0,w:[]});const x=f.get(i.f);x.t+=+i.q;if(p.estado==='por_fazer')x.falta+=+i.q;x.w.push(p.cliente+' '+i.q)}));
   const ord=n=>{const i=prods.findIndex(p=>p.nome===n);return i<0?999:i};
   $('#view').innerHTML=`<div class="days">${ds.map(d=>`<button data-dia="${d}" aria-pressed="${d===dia}">${esc(dnome(d))}</button>`).join('')}</div><h2><span>Falta fazer para ${esc(dlong(dia))}</span></h2>`+
-  [...m].sort((a,b)=>ord(a[0])-ord(b[0])).map(([n,f])=>{const kg=[...f].reduce((s,[k,x])=>s+(PESOS[k]||0)*x.falta,0);
-    return `<section class="card pr"><h3>${esc(n)}</h3><span class="kg">${kg?kgs(kg):''}</span>${[...f].sort((a,b)=>FMT.indexOf(a[0])-FMT.indexOf(b[0])).map(([k,x])=>`<div class="pl ${x.falta?'':'done'}"><strong>${x.falta}</strong><span>${k==='Unidade'?'unidades':'de '+esc(k)}</span><em>${x.falta===0?'Feito, ':''}total ${x.t}</em><span class="who">${esc(x.w.join(', '))}</span></div>`).join('')}</section>`}).join('')}
+  [...m].sort((a,b)=>ord(a[0])-ord(b[0])).map(([n,f])=>{const kg=[...f].reduce((s,[k,x])=>s+kgDe(k)*x.falta,0);
+    return `<section class="card pr"><h3>${esc(n)}</h3><span class="kg">${kg?kgs(kg):''}</span>${[...f].sort((a,b)=>ordF(a[0],b[0])).map(([k,x])=>`<div class="pl ${x.falta?'':'done'}"><strong>${x.falta}</strong><span>${k==='Unidade'?'unidades':'de '+esc(k)}</span><em>${x.falta===0?'Feito, ':''}total ${x.t}</em><span class="who">${esc(x.w.join(', '))}</span></div>`).join('')}</section>`}).join('')}
 function vCat(){edP=null;const l=prods.map(p=>({nome:p.nome,f:[...p.f]}));
-  const d=()=>{$('#view').innerHTML=`<h2><span>Produtos que aparecem nos pedidos</span></h2>`+l.map((p,i)=>`<div class="card" data-i="${i}"><div class="bar"><input value="${esc(p.nome)}" aria-label="Nome do produto" placeholder="Nome do produto"><button data-rm>Tirar</button></div><div class="fm">${FMT.map(f=>`<button data-f="${f}" aria-pressed="${p.f.includes(f)}">${f}</button>`).join('')}</div></div>`).join('')+`<div class="err" id="cerr" role="alert"></div><div class="act"><button id="addp">Acrescentar produto</button><button class="pri" id="svp" ${edP?'':'disabled'}>Guardar produtos</button></div>`;
+  const d=()=>{$('#view').innerHTML=`<h2><span>Produtos que aparecem nos pedidos</span></h2>`+l.map((p,i)=>`<div class="card" data-i="${i}"><div class="bar"><input value="${esc(p.nome)}" aria-label="Nome do produto" placeholder="Nome do produto"><button data-rm>Tirar</button></div><div class="fm">${[...new Set([...FMT,...p.f])].map(f=>`<button data-f="${f}" aria-pressed="${p.f.includes(f)}">${f}</button>`).join('')}</div></div>`).join('')+`<div class="err" id="cerr" role="alert"></div><div class="act"><button id="addp">Acrescentar produto</button><button class="pri" id="svp" ${edP?'':'disabled'}>Guardar produtos</button></div>`;
     const mexe=()=>{edP=l;$('#svp').disabled=false};
     $('#view').querySelectorAll('[data-i]').forEach(c=>{const p=l[c.dataset.i];c.querySelector('input').oninput=e=>{p.nome=e.target.value;mexe()};c.querySelector('[data-rm]').onclick=()=>{l.splice(l.indexOf(p),1);edP=l;d()};
-      c.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{const f=b.dataset.f,on=!p.f.includes(f);p.f=FMT.filter(x=>x===f?on:p.f.includes(x));b.setAttribute('aria-pressed',on);mexe()})});
+      c.querySelectorAll('[data-f]').forEach(b=>b.onclick=()=>{const f=b.dataset.f,on=!p.f.includes(f);p.f=[...new Set([...p.f,f])].filter(x=>x!==f||on).sort(ordF);b.setAttribute('aria-pressed',on);mexe()})});
     $('#addp').onclick=()=>{l.push({nome:'',f:['1,5 kg']});edP=l;d();[...$('#view').querySelectorAll('[data-i] input')].pop().focus()};
     $('#svp').onclick=async e=>{const v=l.map(p=>({nome:p.nome.trim(),f:p.f}));const no=v.map(p=>nrm(p.nome));
       if(v.some(p=>!p.nome||!p.f.length)){$('#cerr').textContent='Cada produto precisa de nome e de pelo menos um formato.';return}
@@ -151,8 +151,8 @@ const k2=(p,f)=>p+'|'+f;
 function abrir(p){
   const r=!p&&ls.g('pb-pedidos:rascunho');
   F=p?{id:p.id,up:p.updated_at,cliente:p.cliente,telefone:p.telefone||'',data:p.data_entrega,notas:p.notas||'',estado:p.estado,q:Object.fromEntries(p.items.map(i=>[k2(i.p,i.f),+i.q]))}:r||{id:crypto.randomUUID(),cliente:'',telefone:'',data:hoje(2),notas:'',estado:'por_fazer',q:{}};
-  const cat=prods.map(x=>({nome:x.nome,f:[...x.f]}));
-  Object.keys(F.q).forEach(k=>{const i=k.lastIndexOf('|'),n=k.slice(0,i),f=k.slice(i+1);let x=cat.find(c=>c.nome===n);if(!x)cat.push(x={nome:n,f:[]});if(!x.f.includes(f))x.f.push(f)});
+  const cat=prods.map(x=>({nome:x.nome,f:[...new Set(x.f.flatMap(f=>f==='Ao quilo'?['1,5 kg','1 kg','500 g']:[f]))]}));
+  Object.keys(F.q).forEach(k=>{const i=k.lastIndexOf('|'),n=k.slice(0,i),f=k.slice(i+1);let x=cat.find(c=>c.nome===n);if(!x)cat.push(x={nome:n,f:[]});if(!x.f.includes(f))x.f.push(f)});cat.forEach(x=>x.f.sort(ordF));
   const cl=new Map();[...ped].sort((a,b)=>(a.created_at||'').localeCompare(b.created_at||'')).forEach(x=>cl.set(x.cliente,x.telefone||cl.get(x.cliente)||''));
   const o=$('#form');o.innerHTML=`<div class="in"><h2><span>${p?'Editar pedido':'Novo pedido'}</span>${p?'<button data-del>Apagar</button>':''}</h2>
   <div class="grid"><label class="wide">Cliente<input id="fc" list="cls" autocomplete="off" value="${esc(F.cliente)}"></label><datalist id="cls">${[...cl.keys()].map(c=>`<option value="${esc(c)}">`).join('')}</datalist>

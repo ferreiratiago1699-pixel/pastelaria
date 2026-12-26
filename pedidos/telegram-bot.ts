@@ -81,7 +81,8 @@ function achaProduto(ws, prods) {
 const PESO = [[/\b(?:1[.,]5(?:0+)?\s*(?:kg|kilos?|quilos?|k)|1500\s*g(?:r|rs|ramas?)?|(?:um\s+)?(?:quilo|kilo) e meio)\b/g, '1,5 kg'], [/\b(?:0?[.,]5\s*(?:kg|k)|500\s*g(?:r|rs|ramas?)?|meio\s+(?:quilo|kilo|kg))\b/g, '500 g'], [/\b(?:0?[.,]3\s*(?:kg|k)|300\s*g(?:r|rs|ramas?)?)\b/g, '300 g'], [/\b1\s*(?:kg|kilo|quilo|k)\b/g, '1 kg']];
 const NUM = { um: 1, uma: 1, dois: 2, duas: 2, tres: 3, quatro: 4, cinco: 5, seis: 6, sete: 7, oito: 8, nove: 9, dez: 10 };
 
-function perceber(texto, hoje, prods, clientes = []) {
+// so: a mensagem só traz produtos (resposta a um botão); base: produtos do pedido a mudar; zero: aceita quantidade 0
+function perceber(texto, hoje, prods, clientes = [], { so = false, base = null, zero = false } = {}) {
   let o = texto.normalize('NFC').replace(/[*_`]/g, ' ').replace(/^\/pedido(@\w+)?\s*/i, ''), t = nrm(o);
   const tira = (i, n) => { const v = o.slice(i, i + n); o = o.slice(0, i) + ' '.repeat(n) + o.slice(i + n); t = t.slice(0, i) + ' '.repeat(n) + t.slice(i + n); return v.trim(); };
   const R = { cliente: '', telefone: null, data: null, items: [], notas: [], faltas: [], reagir: false }; let r;
@@ -90,7 +91,13 @@ function perceber(texto, hoje, prods, clientes = []) {
   if ((r = achaData(t, hoje))) { R.data = r.iso; tira(r.i, r.n); }
   // Cliente: antes dos dois pontos, na primeira linha, ou antes da primeira quantidade
   let fim = t.indexOf(':'), ini;
-  if (fim >= 0) ini = fim + 1;
+  const conhecido = fim < 0 && !so && clientes.map((x) => nrm(x.cliente)).filter((x) => {
+    const a = t.search(/\S/), resto = t.slice(a + x.length); if (a < 0 || !x || !t.startsWith(x, a) || !/^[\s,;]/.test(resto)) return false;
+    const w = /^[\s,;]*(?:mais\s+)?([a-z]+|\d)/.exec(resto)?.[1]; return !!w && (/\d/.test(w) || w in NUM || w === 'meia' || achaProduto([raiz(w)], prods).length > 0);
+  }).sort((a, b) => b.length - a.length)[0];
+  if (so) fim = ini = 0;
+  else if (fim >= 0) ini = fim + 1;
+  else if (conhecido) fim = ini = t.search(/\S/) + conhecido.length;
   else {
     const sep = /[\n;]|,(?!\d)/g; let p = 0; fim = 0; ini = 0;
     while (p <= t.length) { sep.lastIndex = p; const s = sep.exec(t), f = s ? s.index : t.length, seg = t.slice(p, f);
@@ -98,7 +105,7 @@ function perceber(texto, hoje, prods, clientes = []) {
         if (q && achaProduto(palavras(t.slice(p, fim)), prods).length) { fim = ini = p; } break; }
       if (!s) break; p = f + 1; }
   }
-  R.cliente = o.slice(0, fim).replace(/\s+/g, ' ').replace(/^[\s,.;:–-]+|[\s,.;:–-]+$/g, '').replace(/^(?:encomenda|pedido)\s+(?:d[aeo]s?\s+)?/i, '').replace(/\s+(?:quer|pediu|pede)$/i, '');
+  R.cliente = o.slice(0, fim).replace(/\s+/g, ' ').replace(/^[\s,.;:–-]+|[\s,.;:–-]+$/g, '').replace(/^(?:encomenda|pedido)\s+(?:d[aeo]s?\s+)?/i, '').replace(/\s+(?:quer|pediu|pede|mais|com)$/i, '');
   const c = clientes.find((x) => nrm(x.cliente) === nrm(R.cliente)); if (c) { R.cliente = c.cliente; R.telefone ||= c.telefone || null; }
   let bo = o.slice(ini), b = t.slice(ini);
   const troca = (re, f) => { let x = '', y = '', p = 0; for (const m of b.matchAll(re)) { const v = f(m); x += b.slice(p, m.index) + v; y += bo.slice(p, m.index) + v; p = m.index + m[0].length; } b = x + b.slice(p); bo = y + bo.slice(p); };
@@ -132,29 +139,71 @@ function perceber(texto, hoje, prods, clientes = []) {
     if (!p) { if (qm || marcas.length) R.faltas.push(`não percebi “${ver}”`); else if (ws.length) R.notas.push(ver); continue; }
     ult = p; if (qm || marcas.length) R.reagir = true;
     const q = qm ? Number(qm[0].replace(',', '.')) : 1;
-    if (!Number.isInteger(q) || q < 1 || q > 9999 || /\d\s*(?:kg|kilo|quilo|gr?\b)/.test(limpo)) { R.faltas.push(`não percebi a quantidade em “${ver}”`); continue; }
-    const f = marcas.length === 1 && p.f.includes(marcas[0]) ? marcas[0] : !marcas.length && p.f.length === 1 ? p.f[0] : null;
+    if (!Number.isInteger(q) || q < (zero ? 0 : 1) || q > 9999 || /\d\s*(?:kg|kilo|quilo|gr?\b)/.test(limpo)) { R.faltas.push(`não percebi a quantidade em “${ver}”`); continue; }
+    const f = marcas.length === 1 && p.f.includes(marcas[0]) ? marcas[0] : marcas.length ? null : p.f.length === 1 ? p.f[0] : base?.filter((x) => x.p === p.nome).length === 1 ? base.find((x) => x.p === p.nome).f : null;
     if (!f) { R.faltas.push(marcas.length ? `${p.nome} não existe em ${marcas.join(' e ')} (há em ${p.f.join(', ')})` : `o peso de ${p.nome} (${p.f.join(', ')})`); continue; }
     const resto = ws.filter((w) => !us.has(w) && !GEN.has(w) && w !== 'saco'); if (resto.length) R.notas.push(ver);
-    const ja = R.items.find((x) => x.p === p.nome && x.f === f); if (ja) ja.q += q; else R.items.push({ p: p.nome, f, q });
+    const ja = R.items.find((x) => x.p === p.nome && x.f === f); if (ja) ja.q += q; else R.items.push({ p: p.nome, f, q, ...(qm ? {} : { semQ: true }) });
   }
-  if (!R.cliente) R.faltas.unshift('o nome do cliente');
-  if (!R.data) R.faltas.unshift('o dia');
-  if (!R.items.length && !R.faltas.some((x) => /[“(]/.test(x))) R.faltas.push('os produtos');
+  if (!R.cliente && !so) R.faltas.unshift('o nome do cliente');
+  if (!R.data && !so) R.faltas.unshift('o dia');
+  if (!R.items.length && !(so && R.data) && !R.faltas.some((x) => /[“(]/.test(x))) R.faltas.push('os produtos');
   R.notas = R.notas.join('; ') || null;
   return R;
 }
 const linhas = (items) => items.map((i) => `${i.q} × ${esc(i.p)}${i.f === 'Unidade' ? '' : ', ' + i.f}`).join('\n');
 const resumo = (P) => `<b>${esc(P.cliente || 'Cliente?')}</b>\n${P.data ? diaLongo(P.data) : 'Dia?'}\n\n${linhas(P.items) || 'Sem produtos'}${P.notas ? `\n\nNotas: ${esc(P.notas)}` : ''}`;
-const AJUDA = 'Escreve a encomenda assim:\n\n<code>Café Central, terça: 3 manteiga 1,5kg, 2 meia torta</code>\n\nEu mostro o que percebi e só guardo depois de carregares em Confirmar.\n\nPara saber o que falta fazer, escreve <code>o que falta para terça?</code>';
+const AJUDA = `<b>Apontar</b>
+<code>Café Central, terça: 3 manteiga 1,5kg, 2 meia torta</code>
 
+<b>Mudar um pedido</b>
+<code>acrescenta Café Central, terça: 2 noz 500g</code>
+<code>altera Café Central, terça: 5 manteiga 1,5kg</code>
+<code>tira Café Central, terça: meia torta</code>
+<code>apaga Café Central, terça</code>
+
+<b>Ver</b>
+<code>o que falta para terça?</code> dá o total a fazer
+<code>pedidos de terça</code> dá a lista por cliente
+
+O dia é sempre o da entrega. Só guardo depois de carregares em Confirmar.`;
+
+/* ── consultas ── */
+const daqui = (ds) => `${ds}&order=data_entrega,created_at`;
+const proximo = async (hoje, filtro) => (await db(`pedidos?select=data_entrega&${filtro}&data_entrega=gte.${hoje}&order=data_entrega&limit=1`))[0]?.data_entrega;
 async function falta(txt, hoje) {
-  let dia = achaData(nrm(txt), hoje)?.iso;
-  if (!dia) dia = (await db(`pedidos?select=data_entrega&estado=eq.por_fazer&order=data_entrega&limit=1`))[0]?.data_entrega;
-  if (!dia) return 'Não falta fazer nada. Não há pedidos por fazer.';
+  const dia = achaData(nrm(txt), hoje)?.iso || await proximo(hoje, 'estado=eq.por_fazer');
+  if (!dia) return 'Não há pedidos por fazer de hoje em diante.';
   const m = new Map(), ps = await db(`pedidos?select=items&estado=eq.por_fazer&data_entrega=eq.${dia}`);
   for (const p of ps) for (const i of p.items) { const k = i.p + '|' + i.f; if (m.has(k)) m.get(k).q += +i.q; else m.set(k, { ...i, q: +i.q }); }
-  return ps.length ? `<b>Falta fazer para ${diaLongo(dia)}</b>\n\n${linhas([...m.values()].sort((a, b) => a.p.localeCompare(b.p)))}` : `Não há nada por fazer para ${diaLongo(dia)}.`;
+  return ps.length ? `<b>Falta fazer para ${diaLongo(dia)}</b>\n${ps.length} ${ps.length === 1 ? 'pedido' : 'pedidos'}\n\n${linhas([...m.values()].sort((a, b) => a.p.localeCompare(b.p)))}` : `Não há nada por fazer para ${diaLongo(dia)}.`;
+}
+const deBD = (p) => ({ cliente: p.cliente, data: p.data_entrega, items: p.items, notas: p.notas });
+const umPedido = async (id) => (await db(`pedidos?id=eq.${id}`))[0];
+const botoes = (id) => ({ inline_keyboard: [[{ text: 'Acrescentar', callback_data: `mais:${id}` }, { text: 'Alterar', callback_data: `muda:${id}` }, { text: 'Apagar', callback_data: `del:${id}` }]] });
+const certeza = (id) => ({ inline_keyboard: [[{ text: 'Sim, apagar', callback_data: `sim:${id}` }, { text: 'Não', callback_data: `nao:${id}` }]] });
+// Pedidos por entregar deste cliente: nome igual ou, se não houver, parte do nome
+async function procura(nome, data, hoje) {
+  const l = await db(daqui(`pedidos?estado=neq.entregue&${data ? `data_entrega=eq.${data}` : `data_entrega=gte.${hoje}`}`)), n = nrm(nome.trim());
+  const ig = l.filter((p) => nrm(p.cliente) === n);
+  return ig.length || n.length < 3 ? ig : l.filter((p) => nrm(p.cliente).includes(n) || (p.cliente.length > 2 && n.includes(nrm(p.cliente))));
+}
+const VERBO = [[/^(?:acrescent|adicion|junt)[a-z]*\b/, 'mais'], [/^(?:alter|mud|corrig|troc)[a-z]*\b/, 'muda'], [/^(?:tir|retir|remov)[a-z]*\b/, 'tira'], [/^(?:apag|elimin|cancel)[a-z]*\b/, 'del']];
+function verbo(txt) {
+  const n = nrm(txt.trim());
+  for (const [re, op] of VERBO) { const r = re.exec(n); if (r) { let resto = txt.trim().slice(r[0].length);
+    const a = /^\s*:?\s*(?:(?:(?:ao|a|o|no|na|do|da)\s+)?(?:pedido|encomenda)\s+(?:d[aeo]s?\s+)?|(?:ao|a|no|na|do|da)\s+)?/.exec(nrm(resto)); return { op, resto: resto.slice(a[0].length) }; } }
+  return null;
+}
+function aplica(items, op, novos) { // devolve {items, erro}
+  const l = items.map((i) => ({ ...i, q: +i.q }));
+  for (const { p, f, q, semQ } of novos) {
+    const x = l.find((i) => i.p === p && i.f === f), nome = p + (f === 'Unidade' ? '' : ' ' + f);
+    if (op === 'mais') { if (x) x.q += q; else l.push({ p, f, q }); }
+    else if (op === 'muda') { if (semQ) return { erro: `falta a quantidade de ${nome}` }; if (x) x.q = q; else l.push({ p, f, q }); }
+    else { if (!x) return { erro: `este pedido não tem ${nome}` }; if (!semQ && q > x.q) return { erro: `este pedido só tem ${x.q} de ${nome}` }; x.q = semQ ? 0 : x.q - q; }
+  }
+  return { items: l.filter((i) => i.q > 0) };
 }
 
 /* ── mensagens ── */
@@ -167,25 +216,108 @@ async function tratar(u) {
     else if (msg.text?.startsWith('/')) await tg('sendMessage', { chat_id: chat.id, text: `Esta conversa ainda não está autorizada.\nNúmero: ${chat.id}` });
     return;
   }
-  if (cb) {
-    const [ac, k] = (cb.data || '').split(':'), chave = `tg:${chat.id}:${k}`, P = await cfg(chave), quem = esc(cb.from.first_name || '');
-    if (!P) return void await tg('answerCallbackQuery', { callback_query_id: cb.id, text: 'Este pedido já foi tratado.' });
-    if (ac === 'ok') await db('pedidos?on_conflict=id', { method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates' }, body: JSON.stringify({ id: P.id, cliente: P.cliente, telefone: P.telefone, data_entrega: P.data, items: P.items, notas: P.notas }) });
-    await tiraCfg(chave);
-    await tg('answerCallbackQuery', { callback_query_id: cb.id, text: ac === 'ok' ? 'Pedido guardado' : 'Cancelado' });
-    return void await tg('editMessageText', { chat_id: chat.id, message_id: cb.message.message_id, parse_mode: 'HTML', text: ac === 'ok' ? `✅ Guardado por ${quem}\n\n${resumo(P)}` : `Cancelado por ${quem}: ${esc(P.cliente)}, ${diaLongo(P.data)}` });
-  }
+  if (cb) return void await botao(cb, chat);
   const txt = msg.text; if (!txt || msg.from?.is_bot) return;
   const diz = (text, x = {}) => tg('sendMessage', { chat_id: chat.id, text, parse_mode: 'HTML', reply_parameters: { message_id: msg.message_id, allow_sending_without_reply: true }, ...x });
   if (/^\/(start|ajuda|help)\b/.test(txt)) return void await diz(AJUDA);
-  const hoje = hojeEm(msg.date), n = nrm(txt);
-  if (/^\/falta\b/.test(txt) || /\bfalta(?:m)?\b.*(?:\?|\bfazer\b|\bpara\b)/.test(n) && !n.includes(':')) return void await diz(await falta(txt, hoje));
-  const [prods, clientes] = await Promise.all([cfg('produtos'), db('pedidos?select=cliente,telefone&order=created_at.desc&limit=500')]);
-  const P = perceber(txt, hoje, prods || PADRAO, clientes);
-  if (!P.reagir) { if (chat.type === 'private' || /^\/pedido\b/.test(txt)) await diz('Não percebi nenhuma encomenda. ' + AJUDA); return; }
+  const hoje = hojeEm(msg.date), n = nrm(txt.trim()), v = verbo(txt);
+  const listas = () => Promise.all([cfg('produtos').then((x) => x || PADRAO), db('pedidos?select=cliente,telefone&order=created_at.desc&limit=500')]);
+
+  // Resposta a um pedido guardado, ou à pergunta que o bot faz depois de um botão
+  const rep = msg.reply_to_message;
+  if (rep?.from?.is_bot) {
+    const chave = `tgr:${chat.id}:${rep.message_id}`, st = await cfg(chave);
+    const id = st?.id || /^(?:mais|muda|del):([0-9a-f-]{36})$/.exec(rep.reply_markup?.inline_keyboard?.[0]?.[0]?.callback_data || '')?.[1];
+    if (id) {
+      const op = v?.op || st?.op || 'mais', p = await umPedido(id);
+      if (!p) return void await diz('Esse pedido já não existe.');
+      if (op === 'del') return void await diz(`${resumo(deBD(p))}\n\nApagar este pedido?`, { reply_markup: certeza(p.id) });
+      const [prods] = await listas(); return void await mudar(p, op, v ? v.resto : txt, { prods, hoje, so: true, diz, k: msg.message_id, chat });
+    }
+  }
+  if (!v && !n.includes(':') && (/^\/falta\b/.test(n) || /\bfalta(?:m)?\b.*(?:\?|\bfazer\b|\bpara\b)/.test(n))) return void await diz(await falta(txt, hoje));
+  if (!n.includes(':') && /^\/?(?:(?:ver|lista|mostra|quais)\s+(?:sao\s+)?(?:d?[ao]s\s+|de\s+)?)?(?:pedidos|encomendas)\b/.test(n)) return void await lista(txt, hoje, diz);
+
+  const [prods, clientes] = await listas();
+  if (v) {
+    let P = perceber(v.resto, hoje, prods, clientes, { zero: v.op === 'muda' });
+    if (!P.reagir && !P.data && !P.items.length && v.op !== 'del') return; // conversa normal que começa por um destes verbos
+    if (!P.cliente) { if (P.reagir || P.data) await diz('Falta o nome do cliente. Exemplo:\n<code>acrescenta Café Central, terça: 2 noz 500g</code>'); return; }
+    const l = await procura(P.cliente, P.data, hoje), quando = P.data ? ` para ${diaLongo(P.data)}` : '';
+    if (!l.length) {
+      if (v.op !== 'mais' || !P.data || P.faltas.length) { if (P.reagir || P.data || clientes.some((c) => nrm(c.cliente) === nrm(P.cliente))) await diz(`Não encontrei nenhum pedido de <b>${esc(P.cliente)}</b>${quando}.`); return; }
+      return void await novo(P, diz, chat, msg, `Não havia pedido de ${esc(P.cliente)}${quando}. Guardo como pedido novo?`);
+    }
+    if (l.length > 1) return void await diz(`Há ${l.length} pedidos que podem ser esse. Qual é?`, { reply_markup: { inline_keyboard: l.slice(0, 20).map((p) => [{ text: `${p.cliente}, ${diaLongo(p.data_entrega)}`, callback_data: `ver:${p.id}` }]) } });
+    if (v.op === 'del') return void await diz(`${resumo(deBD(l[0]))}\n\nApagar este pedido?`, { reply_markup: certeza(l[0].id) });
+    P = perceber(v.resto, hoje, prods, clientes, { zero: v.op === 'muda', base: l[0].items });
+    return void await mudar(l[0], v.op, null, { P, prods, hoje, diz, k: msg.message_id, chat });
+  }
+  const P = perceber(txt, hoje, prods, clientes);
+  if (!P.reagir) { if (chat.type === 'private' || /^\/pedido\b/.test(txt)) await diz('Não percebi nenhuma encomenda.\n\n' + AJUDA); return; }
   if (P.faltas.length) return void await diz(`${resumo(P)}\n\n⚠️ <b>Ainda não guardei.</b> Falta:\n${P.faltas.map((x) => '• ' + esc(x)).join('\n')}\n\nCorrige e envia a encomenda completa outra vez.`);
+  await novo(P, diz, chat, msg, 'Está certo?');
+}
+const simNao = (k) => ({ inline_keyboard: [[{ text: 'Confirmar', callback_data: `ok:${k}` }, { text: 'Cancelar', callback_data: `no:${k}` }]] });
+const limpa = (items) => items.map(({ p, f, q }) => ({ p, f, q }));
+async function novo(P, diz, chat, msg, pergunta) {
+  P.items = limpa(P.items);
   await poeCfg(`tg:${chat.id}:${msg.message_id}`, { id: crypto.randomUUID(), cliente: P.cliente, telefone: P.telefone, data: P.data, items: P.items, notas: P.notas });
-  await diz(`${resumo(P)}\n\nEstá certo?`, { reply_markup: { inline_keyboard: [[{ text: 'Confirmar', callback_data: `ok:${msg.message_id}` }, { text: 'Cancelar', callback_data: `no:${msg.message_id}` }]] } });
+  await diz(`${resumo(P)}\n\n${pergunta}`, { reply_markup: simNao(msg.message_id) });
+}
+async function mudar(p, op, texto, { P, prods, hoje, so, diz, k, chat }) {
+  P ||= perceber(texto, hoje, prods, [], { so, base: p.items, zero: op === 'muda' });
+  const faltas = P.faltas.filter((x) => x !== 'o dia'), r = aplica(p.items, op, P.items); if (r.erro) faltas.push(r.erro);
+  const data = so && P.data ? P.data : p.data_entrega; // numa resposta, um dia quer dizer mudar o dia
+  if (!faltas.length && !r.items.length) return void await diz(`Assim o pedido ficava vazio. Queres apagá-lo?`, { reply_markup: certeza(p.id) });
+  if (faltas.length) return void await diz(`⚠️ <b>Não mudei nada</b> no pedido de ${esc(p.cliente)}. Falta:\n${faltas.map((x) => '• ' + esc(x)).join('\n')}\n\nCorrige e envia outra vez.`);
+  const N = { cliente: p.cliente, data, items: r.items, notas: [p.notas, P.notas].filter(Boolean).join('; ') || null };
+  await poeCfg(`tg:${chat.id}:${k}`, { ...N, id: p.id, muda: p.updated_at });
+  await diz(`O pedido fica assim:\n\n${resumo(N)}\n\nEstá certo?`, { reply_markup: simNao(k) });
+}
+async function lista(txt, hoje, diz) {
+  const dia = achaData(nrm(txt), hoje)?.iso || await proximo(hoje, 'estado=neq.entregue');
+  if (!dia) return diz('Não há pedidos por entregar de hoje em diante.');
+  const l = await db(daqui(`pedidos?estado=neq.entregue&data_entrega=eq.${dia}`));
+  if (!l.length) return diz(`Não há pedidos por entregar para ${diaLongo(dia)}.`);
+  const blocos = [`<b>Pedidos para ${diaLongo(dia)}</b>`];
+  for (const p of l) { const b = `<b>${esc(p.cliente)}</b>${p.estado === 'pronto' ? ' (pronto)' : ''}\n${linhas(p.items)}${p.notas ? `\nNotas: ${esc(p.notas)}` : ''}`; const u = blocos.length - 1; if (blocos[u].length + b.length > 3500) blocos.push(b); else blocos[u] += '\n\n' + b; }
+  const teclas = l.slice(0, 40).map((p) => ({ text: p.cliente.slice(0, 40), callback_data: `ver:${p.id}` })), filas = [];
+  for (let i = 0; i < teclas.length; i += 2) filas.push(teclas.slice(i, i + 2));
+  for (const [i, b] of blocos.entries()) await diz(i === blocos.length - 1 ? b + '\n\nPara mudar um pedido, carrega no cliente.' : b, i === blocos.length - 1 ? { reply_markup: { inline_keyboard: filas } } : {});
+}
+async function botao(cb, chat) {
+  const [ac, k] = (cb.data || '').split(':'), quem = esc(cb.from.first_name || '');
+  const avisa = (text) => tg('answerCallbackQuery', { callback_query_id: cb.id, ...(text ? { text } : {}) });
+  const edita = (text, reply_markup) => tg('editMessageText', { chat_id: chat.id, message_id: cb.message.message_id, parse_mode: 'HTML', text, ...(reply_markup ? { reply_markup } : {}) });
+  if (ac === 'ok' || ac === 'no') {
+    const chave = `tg:${chat.id}:${k}`, P = await cfg(chave);
+    if (!P) return void await avisa('Este pedido já foi tratado.');
+    if (ac === 'no') { await tiraCfg(chave); await avisa('Cancelado'); return void await edita(P.muda ? `Alteração cancelada por ${quem}. O pedido de ${esc(P.cliente)} ficou como estava.` : `Cancelado por ${quem}: ${esc(P.cliente)}, ${diaLongo(P.data)}`); }
+    if (P.muda) {
+      const r = await db(`pedidos?id=eq.${P.id}&updated_at=eq.${encodeURIComponent(P.muda)}`, { method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify({ data_entrega: P.data, items: P.items, notas: P.notas, estado: 'por_fazer' }) });
+      await tiraCfg(chave);
+      if (!r.length) { await avisa('Não ficou guardado'); return void await edita(`⚠️ Não guardei: o pedido de ${esc(P.cliente)} foi mudado ou apagado entretanto. Faz a alteração outra vez.`); }
+    } else {
+      await db('pedidos?on_conflict=id', { method: 'POST', headers: { Prefer: 'resolution=ignore-duplicates' }, body: JSON.stringify({ id: P.id, cliente: P.cliente, telefone: P.telefone, data_entrega: P.data, items: P.items, notas: P.notas }) });
+      await tiraCfg(chave);
+    }
+    await avisa('Pedido guardado');
+    return void await edita(`✅ ${P.muda ? 'Alterado' : 'Guardado'} por ${quem}\n\n${resumo(P)}`, botoes(P.id));
+  }
+  if (!/^[0-9a-f-]{36}$/.test(k || '')) return void await avisa();
+  const p = await umPedido(k);
+  if (!p) { await avisa('Este pedido já não existe.'); if (ac !== 'ver') await tg('editMessageReplyMarkup', { chat_id: chat.id, message_id: cb.message.message_id }); return; }
+  if (ac === 'ver') { await avisa(); return void await tg('sendMessage', { chat_id: chat.id, parse_mode: 'HTML', text: resumo(deBD(p)), reply_markup: botoes(p.id) }); }
+  if (ac === 'del') { await avisa(); return void await edita(`${resumo(deBD(p))}\n\nApagar este pedido?`, certeza(p.id)); }
+  if (ac === 'nao') { await avisa('Não apaguei'); return void await edita(resumo(deBD(p)), botoes(p.id)); }
+  if (ac === 'sim') { await db(`pedidos?id=eq.${p.id}`, { method: 'DELETE' }); await avisa('Apagado'); return void await edita(`🗑 Apagado por ${quem}\n\n<s>${resumo(deBD(p))}</s>`); }
+  if (ac === 'mais' || ac === 'muda') {
+    await avisa();
+    const r = await tg('sendMessage', { chat_id: chat.id, parse_mode: 'HTML', reply_markup: { force_reply: true, input_field_placeholder: ac === 'mais' ? '2 noz 500g, 1 meia torta' : '5 manteiga 1,5kg' },
+      text: ac === 'mais' ? `<b>Acrescentar a ${esc(p.cliente)}, ${diaLongo(p.data_entrega)}</b>\nResponde a esta mensagem com os bolos a mais. Exemplo: <code>2 noz 500g, 1 meia torta</code>` : `<b>Alterar ${esc(p.cliente)}, ${diaLongo(p.data_entrega)}</b>\nResponde a esta mensagem com a quantidade certa, ou com o novo dia. Exemplos:\n<code>5 manteiga 1,5kg</code>\n<code>0 meia torta</code> para tirar\n<code>quinta</code> para mudar o dia` });
+    if (r.ok) await poeCfg(`tgr:${chat.id}:${r.result.message_id}`, { id: p.id, op: ac });
+  }
 }
 
 Deno.serve(async (req) => {
